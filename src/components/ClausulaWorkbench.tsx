@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 
 type Role = "empleado" | "auditor" | "ciso";
 type EngineMode = "classic" | "agentic";
@@ -222,6 +222,240 @@ function translateToolName(toolName: string): string {
   }
 }
 
+function stripTrailingUnclosedMarkdown(text: string, streaming: boolean): string {
+  if (!streaming) return text;
+  // Evita destellos de "**" o "*" aún sin cerrar en el borde vivo del streaming
+  return text.replace(/(\*{1,3}|`)$/, "");
+}
+
+function renderInlineFormatted(rawText: string, streaming = false) {
+  const text = stripTrailingUnclosedMarkdown(rawText, streaming);
+  // Parser inline seguro en React puro (0 dangerouslySetInnerHTML — OWASP LLM05)
+  const tokenRegex =
+    /(\*\*\*[^*\n]+\*\*\*|\*\*[^*\n]+\*\*|\*[^*\n]+\*|`[^`\n]+`|\[[A-Z]{1,6}[0-9]*(?:[.-][A-Z0-9]+)+\])/g;
+  const parts = text.split(tokenRegex);
+
+  return parts.map((part, idx) => {
+    if (part.startsWith("***") && part.endsWith("***") && part.length > 6) {
+      return (
+        <strong key={idx} className="font-semibold text-[#F5F1E9] italic">
+          {part.slice(3, -3)}
+        </strong>
+      );
+    }
+    if (part.startsWith("**") && part.endsWith("**") && part.length > 4) {
+      return (
+        <strong key={idx} className="font-semibold text-[#F5F1E9]">
+          {part.slice(2, -2)}
+        </strong>
+      );
+    }
+    if (part.startsWith("*") && part.endsWith("*") && part.length > 2) {
+      return (
+        <em key={idx} className="text-[#EAE6DF]/95 italic">
+          {part.slice(1, -1)}
+        </em>
+      );
+    }
+    if (part.startsWith("`") && part.endsWith("`") && part.length > 2) {
+      return (
+        <code
+          key={idx}
+          className="font-mono-tab rounded-[2px] border border-[#2A2925] bg-[#0E0E0D] px-1.5 py-0.5 text-[13px] text-[#E5B45B]"
+        >
+          {part.slice(1, -1)}
+        </code>
+      );
+    }
+    if (/^\[[A-Z]{1,6}[0-9]*(?:[.-][A-Z0-9]+)+\]$/.test(part)) {
+      return (
+        <span
+          key={idx}
+          className="font-mono-tab mx-0.5 inline-block rounded-[2px] border border-[#4B381D] bg-[#241F13] px-1.5 py-0 text-[12px] text-[#C89B3C]"
+        >
+          {part}
+        </span>
+      );
+    }
+    return <Fragment key={idx}>{part}</Fragment>;
+  });
+}
+
+function parseTableRow(line: string): string[] {
+  return line
+    .trim()
+    .replace(/^\|/, "")
+    .replace(/\|$/, "")
+    .split("|")
+    .map((cell) => cell.trim());
+}
+
+function isTableSeparator(line: string): boolean {
+  return /^\|?[\s:-]+(?:\|[\s:-]+)+\|?$/.test(line.trim());
+}
+
+function EditorialMarkdown({
+  content,
+  streaming,
+}: {
+  content: string;
+  streaming: boolean;
+}) {
+  const lines = content.split("\n");
+  const lastNonEmptyIdx = (() => {
+    for (let i = lines.length - 1; i >= 0; i--) {
+      if ((lines[i] ?? "").trim().length > 0) return i;
+    }
+    return lines.length - 1;
+  })();
+
+  const elements: React.ReactNode[] = [];
+
+  for (let i = 0; i < lines.length; i++) {
+    const rawLine = lines[i] ?? "";
+    const trimmed = rawLine.trim();
+    const isLast = streaming && i === lastNonEmptyIdx;
+    const cursor = isLast ? (
+      <span className="stream-cursor" aria-hidden="true" />
+    ) : null;
+
+    if (trimmed.length === 0) {
+      elements.push(<div key={i} className="h-1" />);
+      continue;
+    }
+
+    // Tablas Markdown (comunes en análisis de brechas y comparativas)
+    if (
+      trimmed.includes("|") &&
+      i + 1 < lines.length &&
+      isTableSeparator(lines[i + 1] ?? "")
+    ) {
+      const headers = parseTableRow(trimmed);
+      const bodyRows: string[][] = [];
+      let j = i + 2;
+      while (j < lines.length) {
+        const rowLine = (lines[j] ?? "").trim();
+        if (!rowLine.includes("|") || rowLine.length === 0) break;
+        bodyRows.push(parseTableRow(rowLine));
+        j++;
+      }
+      elements.push(
+        <div
+          key={`table-${i}`}
+          className="my-2 overflow-x-auto rounded-[4px] border border-[#2A2925]"
+        >
+          <table className="w-full border-collapse text-left text-xs">
+            <thead>
+              <tr className="border-b border-[#2A2925] bg-[#11110F] text-[#C89B3C]">
+                {headers.map((h, hIdx) => (
+                  <th key={hIdx} className="px-3 py-2 font-semibold">
+                    {renderInlineFormatted(h)}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[#2A2925]/70">
+              {bodyRows.map((row, rIdx) => (
+                <tr key={rIdx} className="bg-[#151513]">
+                  {headers.map((_, cIdx) => (
+                    <td
+                      key={cIdx}
+                      className="px-3 py-2 align-top text-[#EAE6DF]/90"
+                    >
+                      {renderInlineFormatted(row[cIdx] ?? "")}
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>,
+      );
+      i = j - 1;
+      continue;
+    }
+
+    if (/^[-*_]{3,}$/.test(trimmed)) {
+      elements.push(
+        <hr key={i} className="my-2 border-t border-[#2A2925]" />,
+      );
+      continue;
+    }
+
+    const headingMatch = /^(#{1,4})\s+(.+)$/.exec(trimmed);
+    if (headingMatch?.[2]) {
+      const level = headingMatch[1]?.length ?? 3;
+      elements.push(
+        <h3
+          key={i}
+          className={`font-editorial pt-2 font-medium text-[#F5F1E9] ${
+            level <= 2 ? "text-xl" : "text-base"
+          }`}
+        >
+          {renderInlineFormatted(headingMatch[2], isLast)}
+          {cursor}
+        </h3>,
+      );
+      continue;
+    }
+
+    const bulletMatch = /^(\s*)([-*•])\s+(.+)$/.exec(rawLine);
+    if (bulletMatch?.[3]) {
+      const nested = (bulletMatch[1]?.length ?? 0) >= 2;
+      elements.push(
+        <div
+          key={i}
+          className={`flex gap-2.5 ${nested ? "pl-6" : "pl-1"}`}
+        >
+          <span
+            className={`mt-2 h-1.5 w-1.5 shrink-0 rounded-full ${
+              nested ? "border border-[#C89B3C] bg-transparent" : "bg-[#C89B3C]"
+            }`}
+          />
+          <p className="flex-1">
+            {renderInlineFormatted(bulletMatch[3], isLast)}
+            {cursor}
+          </p>
+        </div>,
+      );
+      continue;
+    }
+
+    const numMatch = /^(\s*)(\d+\.)\s+(.+)$/.exec(rawLine);
+    if (numMatch?.[2] && numMatch[3]) {
+      const nested = (numMatch[1]?.length ?? 0) >= 2;
+      elements.push(
+        <div
+          key={i}
+          className={`flex gap-2.5 ${nested ? "pl-6" : "pl-1"}`}
+        >
+          <span className="font-mono-tab shrink-0 text-xs leading-6 text-[#C89B3C]">
+            {numMatch[2]}
+          </span>
+          <p className="flex-1">
+            {renderInlineFormatted(numMatch[3], isLast)}
+            {cursor}
+          </p>
+        </div>,
+      );
+      continue;
+    }
+
+    elements.push(
+      <p key={i}>
+        {renderInlineFormatted(trimmed, isLast)}
+        {cursor}
+      </p>,
+    );
+  }
+
+  return (
+    <div className="space-y-2.5 text-[15px] leading-relaxed text-[#EAE6DF]">
+      {elements}
+    </div>
+  );
+}
+
 export function ClausulaWorkbench() {
   const [role, setRole] = useState<Role>("empleado");
   const [sessionId, setSessionId] = useState<string | null>(null);
@@ -236,6 +470,9 @@ export function ClausulaWorkbench() {
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
   const abortRef = useRef<AbortController | null>(null);
+  const pendingTextRef = useRef<string>("");
+  const donePayloadRef = useRef<Omit<AskResultView, "candidateCitations"> | null>(null);
+  const rafRef = useRef<number | null>(null);
 
   const loadHealthAndLogs = useCallback(async () => {
     try {
@@ -293,6 +530,57 @@ export function ClausulaWorkbench() {
       await loadHealthAndLogs();
     }
     void bootstrap();
+    return () => {
+      if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
+      abortRef.current?.abort();
+    };
+  }, [loadHealthAndLogs]);
+
+  const startSmoothDrain = useCallback(() => {
+    if (rafRef.current !== null) return;
+
+    const tick = () => {
+      const backlog = pendingTextRef.current;
+      if (backlog.length > 0) {
+        // Revelado fluido a ~60 fps: 2-4 caracteres en calma, acelera suavemente si hay cola larga
+        const step = Math.max(2, Math.min(18, Math.ceil(backlog.length / 22)));
+        const slice = backlog.slice(0, step);
+        pendingTextRef.current = backlog.slice(step);
+
+        setResult((prev) =>
+          prev ? { ...prev, answer: prev.answer + slice } : prev,
+        );
+        rafRef.current = requestAnimationFrame(tick);
+        return;
+      }
+
+      rafRef.current = null;
+      const finalPayload = donePayloadRef.current;
+      if (finalPayload) {
+        donePayloadRef.current = null;
+        setResult((prev) => ({
+          ...finalPayload,
+          answer:
+            prev && prev.answer.length >= finalPayload.answer.length
+              ? prev.answer
+              : finalPayload.answer,
+          candidateCitations: prev?.candidateCitations ?? [],
+        }));
+        if (
+          finalPayload.status === "blocked_security" ||
+          finalPayload.security.piiDetected.length > 0 ||
+          finalPayload.toolTrace.length > 0
+        ) {
+          setActiveTab("seguridad");
+        } else {
+          setActiveTab("evidencia");
+        }
+        setLoading(false);
+        void loadHealthAndLogs();
+      }
+    };
+
+    rafRef.current = requestAnimationFrame(tick);
   }, [loadHealthAndLogs]);
 
   async function executeQuery(rawQuery: string, targetMode = mode) {
@@ -300,6 +588,13 @@ export function ClausulaWorkbench() {
     if (!trimmed || loading) return;
 
     abortRef.current?.abort();
+    if (rafRef.current !== null) {
+      cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+    }
+    pendingTextRef.current = "";
+    donePayloadRef.current = null;
+
     const controller = new AbortController();
     abortRef.current = controller;
 
@@ -430,29 +725,16 @@ export function ClausulaWorkbench() {
         } else if (eventName === "token") {
           const delta = String(parsed.delta ?? "");
           if (delta.length > 0) {
-            setResult((prev) =>
-              prev ? { ...prev, answer: prev.answer + delta } : prev,
-            );
+            pendingTextRef.current += delta;
+            startSmoothDrain();
           }
         } else if (eventName === "done") {
           const donePayload = parsed as unknown as Omit<
             AskResultView,
             "candidateCitations"
           >;
-          setResult((prev) => ({
-            ...donePayload,
-            candidateCitations: prev?.candidateCitations ?? [],
-          }));
-          if (
-            donePayload.status === "blocked_security" ||
-            donePayload.security.piiDetected.length > 0 ||
-            donePayload.toolTrace.length > 0
-          ) {
-            setActiveTab("seguridad");
-          } else {
-            setActiveTab("evidencia");
-          }
-          void loadHealthAndLogs();
+          donePayloadRef.current = donePayload;
+          startSmoothDrain();
         } else if (eventName === "error") {
           setErrorMsg(
             String(
@@ -460,6 +742,7 @@ export function ClausulaWorkbench() {
             ),
           );
           setResult(null);
+          setLoading(false);
         }
       };
 
@@ -482,8 +765,11 @@ export function ClausulaWorkbench() {
         "Error de red al conectar con el servidor. Verifica tu conexión o vuelve a intentar.",
       );
       setResult(null);
-    } finally {
       setLoading(false);
+    } finally {
+      if (!donePayloadRef.current && pendingTextRef.current.length === 0) {
+        setLoading(false);
+      }
     }
   }
 
@@ -708,15 +994,13 @@ export function ClausulaWorkbench() {
                   </div>
                 )}
 
-                {/* Respuesta generada en Streaming */}
-                <div className="min-h-[4rem] space-y-3 whitespace-pre-wrap text-[15px] leading-relaxed text-[#EAE6DF]">
+                {/* Respuesta generada en Streaming suave (60 fps + Markdown seguro) */}
+                <div className="min-h-[4rem]">
                   {result.answer.length > 0 ? (
-                    <>
-                      {result.answer}
-                      {result.status === "streaming" && (
-                        <span className="stream-cursor" aria-hidden="true" />
-                      )}
-                    </>
+                    <EditorialMarkdown
+                      content={result.answer}
+                      streaming={result.status === "streaming"}
+                    />
                   ) : (
                     <span className="font-mono-tab text-xs text-[#9A948A]">
                       {result.mode === "agentic"
