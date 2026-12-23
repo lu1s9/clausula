@@ -1,2 +1,5 @@
 allowBuilds:
   esbuild: false
+
+overrides:
+  postcss: ">=8.5.18"

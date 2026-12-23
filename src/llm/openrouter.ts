@@ -197,7 +197,7 @@ function serializeMessagesForOpenRouter(messages: readonly ChatMessage[]) {
  * si el modelo elegido no soporta structured outputs estrictos.
  */
 export async function openRouterChatStructured<
-  TSchema extends z.ZodTypeAny,
+  TSchema extends z.ZodType,
 >(options: {
   messages: readonly ChatMessage[];
   schema: TSchema;

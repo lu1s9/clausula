@@ -108,7 +108,7 @@ export interface StructuredChatResult<T> {
  * Llama directamente a Ollama POST /api/chat forzando JSON estructurado
  * y validando estrictamente la salida con un esquema Zod en runtime.
  */
-export async function chatStructured<TSchema extends z.ZodTypeAny>(options: {
+export async function chatStructured<TSchema extends z.ZodType>(options: {
   messages: readonly ChatMessage[];
   schema: TSchema;
   jsonSchema?: Record<string, unknown>;

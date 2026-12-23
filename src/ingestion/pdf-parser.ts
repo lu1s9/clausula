@@ -44,7 +44,11 @@ export const PdfManifestEntrySchema = PdfManifestBaseSchema.superRefine(
     const check = DocumentFrontmatterSchema.safeParse(entry);
     if (!check.success) {
       for (const issue of check.error.issues) {
-        ctx.addIssue(issue);
+        ctx.addIssue({
+          code: "custom",
+          path: issue.path,
+          message: issue.message,
+        });
       }
     }
   },

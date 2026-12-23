@@ -39,7 +39,7 @@ export const DocumentFrontmatterSchema = z
       data.allowedRoles.includes("empleado")
     ) {
       ctx.addIssue({
-        code: z.ZodIssueCode.custom,
+        code: "custom",
         path: ["allowedRoles"],
         message:
           "Violación de política ACL: un documento 'confidential' no puede incluir el rol 'empleado'.",

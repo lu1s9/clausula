@@ -100,7 +100,7 @@ const EnvSchema = z
 
     if (usesOpenRouter && !data.OPENROUTER_API_KEY) {
       ctx.addIssue({
-        code: z.ZodIssueCode.custom,
+        code: "custom",
         path: ["OPENROUTER_API_KEY"],
         message:
           "OPENROUTER_API_KEY es obligatoria cuando LLM_PROVIDER, EMBED_PROVIDER o JUDGE_PROVIDER es 'openrouter'.",
@@ -112,7 +112,7 @@ const EnvSchema = z
       process.env.REQUIRE_PROD_SECRETS === "true";
     if (isHostedProd && data.SESSION_SECRET.includes("local_dev")) {
       ctx.addIssue({
-        code: z.ZodIssueCode.custom,
+        code: "custom",
         path: ["SESSION_SECRET"],
         message:
           "Debes definir un SESSION_SECRET aleatorio seguro en producción (nunca el valor por defecto de desarrollo).",

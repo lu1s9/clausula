@@ -52,7 +52,7 @@ export async function embedQuery(query: string): Promise<number[]> {
  * Router unificado de Chat JSON estructurado.
  * Cuando purpose === "judge", usa JUDGE_PROVIDER + activeJudgeModel para evitar Self-Preference Bias.
  */
-export async function chatStructured<TSchema extends z.ZodTypeAny>(options: {
+export async function chatStructured<TSchema extends z.ZodType>(options: {
   messages: readonly ChatMessage[];
   schema: TSchema;
   jsonSchema?: Record<string, unknown>;
