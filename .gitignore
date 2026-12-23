@@ -1,0 +1,11 @@
+node_modules/
+dist/
+.env
+.env.local
+.DS_Store
+.next/
+next-env.d.ts
+*.tsbuildinfo
+evals/reports/
+corpus/pdfs/*.pdf
+

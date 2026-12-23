@@ -1,0 +1,42 @@
+{
+  "name": "clausula",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Sistema RAG educativo y de producción para GRC (Governance, Risk, and Compliance)",
+  "scripts": {
+    "dev": "next dev -H 127.0.0.1 -p 3000",
+    "build": "next build",
+    "start": "next start -H 127.0.0.1 -p 3000",
+    "typecheck": "tsc --noEmit",
+    "test": "tsx --test tests/*.test.ts",
+    "demo:chunking": "tsx src/scripts/02-demo-chunking.ts",
+    "corpus:download-pdfs": "tsx src/scripts/download-public-pdfs.ts",
+    "ingest": "tsx src/scripts/03-ingest-corpus.ts",
+    "demo:search": "tsx src/scripts/04-demo-hybrid-search.ts",
+    "ask": "tsx src/scripts/05-ask-clausula.ts",
+    "demo:security": "tsx src/scripts/06-security-redteam.ts",
+    "eval:retrieval": "tsx src/scripts/07-run-evals.ts --retrieval-only",
+    "eval": "tsx src/scripts/07-run-evals.ts",
+    "demo:agent": "tsx src/scripts/08-demo-agentic-rag.ts"
+  },
+  "dependencies": {
+    "next": "^15.3.0",
+    "pg": "^8.14.1",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0",
+    "unpdf": "^1.4.0",
+    "yaml": "^2.7.0",
+    "zod": "^3.24.2"
+  },
+  "devDependencies": {
+    "@tailwindcss/postcss": "^4.1.0",
+    "@types/node": "^22.13.0",
+    "@types/pg": "^8.11.11",
+    "@types/react": "^19.1.0",
+    "@types/react-dom": "^19.1.0",
+    "tailwindcss": "^4.1.0",
+    "tsx": "^4.19.3",
+    "typescript": "^5.8.2"
+  }
+}

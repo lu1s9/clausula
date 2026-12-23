@@ -1,0 +1,56 @@
+[
+  {
+    "fileName": "lfpdppp.pdf",
+    "profile": "mx-law-pdf",
+    "docId": "lfpdppp-dof",
+    "title": "Ley Federal de Protección de Datos Personales en Posesión de los Particulares (LFPDPPP)",
+    "framework": "LFPDPPP",
+    "version": "2025",
+    "status": "active",
+    "effectiveDate": "2025-03-20",
+    "classification": "public",
+    "allowedRoles": ["empleado", "auditor", "ciso"],
+    "sourceUrl": "https://www.diputados.gob.mx/LeyesBiblio/pdf/LFPDPPP.pdf"
+  },
+  {
+    "fileName": "lgpdppso.pdf",
+    "profile": "mx-law-pdf",
+    "docId": "lgpdppso-dof",
+    "title": "Ley General de Protección de Datos Personales en Posesión de Sujetos Obligados (LGPDPPSO)",
+    "framework": "LGPDPPSO",
+    "version": "2025",
+    "status": "active",
+    "effectiveDate": "2025-03-20",
+    "classification": "public",
+    "allowedRoles": ["empleado", "auditor", "ciso"],
+    "sourceUrl": "https://www.diputados.gob.mx/LeyesBiblio/pdf/LGPDPPSO.pdf"
+  },
+  {
+    "fileName": "nist-csf-2.0.pdf",
+    "profile": "nist-pdf",
+    "docId": "nist-csf-2-official",
+    "title": "The NIST Cybersecurity Framework (CSF) 2.0 (NIST CSWP 29)",
+    "framework": "NIST-CSF-2.0",
+    "version": "2.0",
+    "status": "active",
+    "effectiveDate": "2024-02-26",
+    "classification": "public",
+    "allowedRoles": ["empleado", "auditor", "ciso"],
+    "skipFirstPages": 2,
+    "sourceUrl": "https://nvlpubs.nist.gov/nistpubs/CSWP/NIST.CSWP.29.pdf"
+  },
+  {
+    "fileName": "owasp-asvs-5.0.0.pdf",
+    "profile": "owasp-pdf",
+    "docId": "owasp-asvs-5-official",
+    "title": "OWASP Application Security Verification Standard (ASVS) 5.0.0",
+    "framework": "OWASP-ASVS",
+    "version": "5.0.0",
+    "status": "active",
+    "effectiveDate": "2025-05-30",
+    "classification": "public",
+    "allowedRoles": ["empleado", "auditor", "ciso"],
+    "skipFirstPages": 3,
+    "sourceUrl": "https://github.com/OWASP/ASVS/raw/v5.0.0/5.0/OWASP_Application_Security_Verification_Standard_5.0.0_en.pdf"
+  }
+]
