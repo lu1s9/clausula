@@ -62,8 +62,11 @@ const EnvSchema = z
     OPENROUTER_CHAT_MODEL: z
       .string()
       .min(1)
-      .default("google/gemini-2.5-flash"),
-    OPENROUTER_JUDGE_MODEL: z.string().min(1).default("openai/gpt-4o-mini"),
+      .default("google/gemini-3.5-flash-lite"),
+    OPENROUTER_JUDGE_MODEL: z
+      .string()
+      .min(1)
+      .default("anthropic/claude-haiku-5.5"),
     OPENROUTER_APP_URL: z.string().url().default("http://127.0.0.1:3000"),
     OPENROUTER_APP_NAME: z.string().min(1).default("Clausula GRC RAG"),
 

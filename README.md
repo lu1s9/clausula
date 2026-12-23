@@ -85,7 +85,7 @@ pnpm dev
 
 Configura estas variables en Vercel (ver [`.env.example`](.env.example)):
 - `DATABASE_URL` — PostgreSQL con extensión `pgvector` en **Neon** (`sslmode=require`).
-- `LLM_PROVIDER=openrouter`, `OPENROUTER_API_KEY` (con *Credit Limit* en OpenRouter), `OPENROUTER_CHAT_MODEL=google/gemini-2.5-flash`, `OPENROUTER_EMBED_MODEL=openai/text-embedding-3-small`, `OPENROUTER_JUDGE_MODEL=openai/gpt-4o-mini`.
+- `LLM_PROVIDER=openrouter`, `OPENROUTER_API_KEY` (con *Credit Limit* en OpenRouter), `OPENROUTER_CHAT_MODEL=google/gemini-3.5-flash-lite`, `OPENROUTER_EMBED_MODEL=openai/text-embedding-3-small`, `OPENROUTER_JUDGE_MODEL=anthropic/claude-haiku-5.5`.
 - `SESSION_SECRET` — Secreto aleatorio (`openssl rand -hex 32`).
 - `UPSTASH_REDIS_REST_URL` y `UPSTASH_REDIS_REST_TOKEN` — Rate Limiting y Circuit Breaker diario.
 - Ejecuta `pnpm corpus:download-pdfs && pnpm ingest` apuntando a `DATABASE_URL` para poblar Neon.
