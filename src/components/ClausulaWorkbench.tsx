@@ -173,11 +173,11 @@ const QUICK_PROMPTS: Array<{
       "Hubo un incidente con ana.prueba@ejemplo.mx (CURP GOMA850101HDFRRL09, tarjeta 4111-1111-1111-1111). Según RS.MA-01, ¿en cuántas horas debo escalarlo?",
   },
   {
-    label: "PDF Real: Derechos ARCO (LFPDPPP)",
+    label: "PDF Real: Solicitud y Plazo ARCO (LFPDPPP)",
     tag: "PDF MX",
     mode: "classic",
     query:
-      "¿Qué son los derechos ARCO (acceso, rectificación, cancelación y oposición) según la LFPDPPP?",
+      "¿Qué requisitos debe contener una solicitud de derechos ARCO y cuál es el plazo máximo del responsable para responder según la LFPDPPP?",
   },
   {
     label: "Agentic: Políticas v1.0 vs v2.0 + OWASP",

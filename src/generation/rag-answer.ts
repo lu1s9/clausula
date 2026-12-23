@@ -70,7 +70,7 @@ export const AskGrcOptionsSchema = z.object({
   role: RoleSchema,
   status: DocumentStatusSchema.default("active"),
   framework: z.string().min(1).optional(),
-  topK: z.number().int().min(1).max(10).default(4),
+  topK: z.number().int().min(1).max(10).default(6),
   useReranker: z.boolean().default(false),
   minRerankScore: z.number().min(0).max(10).default(4),
   /** Capas de seguridad activas por defecto (Fail-Secure). */
@@ -257,9 +257,10 @@ export async function answerGrcQuestion(
   }
 
   // CAPA 2 — Recuperación Híbrida con Pre-Filtering ACL y vigencia en SQL
+  // Pedimos margen extra para aplicar diversidad por cláusula (evitar que 1 artículo acapare 2 slots)
   const initialPoolSize = opts.useReranker
-    ? Math.max(opts.topK * 2, 6)
-    : opts.topK;
+    ? Math.max(opts.topK * 2, 8)
+    : Math.min(20, opts.topK + 4);
   const searchResult = await hybridSearchRrf(pool, {
     query: safeQuery,
     role: opts.role,
@@ -269,7 +270,7 @@ export async function answerGrcQuestion(
   });
 
   // CAPA 3 — Retrieval-Time Context Quarantine (contra Indirect Prompt Injection)
-  let contextChunks: RetrievedChunk[] = [];
+  const cleanChunks: RetrievedChunk[] = [];
   for (const chunk of searchResult.results) {
     const chunkScan = detectPromptInjection(chunk.contextualizedContent);
     if (chunkScan.suspicious && opts.enableContextQuarantine) {
@@ -279,8 +280,26 @@ export async function answerGrcQuestion(
       }
       continue;
     }
-    contextChunks.push(chunk);
+    cleanChunks.push(chunk);
   }
+
+  // Diversidad por cláusula: prioriza 1 chunk por (docId, clauseId) antes de repetir el mismo artículo
+  const diversePrimary: RetrievedChunk[] = [];
+  const diverseOverflow: RetrievedChunk[] = [];
+  const seenClauseKeys = new Set<string>();
+  for (const chunk of cleanChunks) {
+    const key = chunk.clauseId ? `${chunk.docId}:${chunk.clauseId}` : chunk.chunkId;
+    if (!seenClauseKeys.has(key)) {
+      seenClauseKeys.add(key);
+      diversePrimary.push(chunk);
+    } else {
+      diverseOverflow.push(chunk);
+    }
+  }
+  let contextChunks: RetrievedChunk[] = [
+    ...diversePrimary,
+    ...diverseOverflow,
+  ].slice(0, opts.useReranker ? initialPoolSize : opts.topK);
 
   // Reranking opcional solo sobre chunks ya filtrados y limpios
   let rerankMs = 0;

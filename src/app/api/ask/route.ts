@@ -28,7 +28,7 @@ const AskRequestSchema = z
       .max(1000),
     mode: z.enum(["classic", "agentic"]).default("classic"),
     useReranker: z.boolean().default(false),
-    topK: z.number().int().min(1).max(8).default(4),
+    topK: z.number().int().min(1).max(10).default(6),
   })
   .strict();
 
