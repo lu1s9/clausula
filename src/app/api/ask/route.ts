@@ -11,6 +11,7 @@ import {
 import { readSessionFromRequest } from "../../../security/session.js";
 
 export const dynamic = "force-dynamic";
+export const maxDuration = 60;
 
 /**
  * Contrato estricto del endpoint BFF POST /api/ask (Anti-CWE-639):
@@ -157,7 +158,11 @@ export async function POST(request: Request) {
         toolCallsExecuted: 0,
       },
     });
-  } catch {
+  } catch (err) {
+    console.error(
+      "[/api/ask] Error:",
+      err instanceof Error ? err.message : "Unknown error",
+    );
     return NextResponse.json(
       {
         error:

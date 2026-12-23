@@ -1,5 +1,3 @@
-import { readFile } from "node:fs/promises";
-import path from "node:path";
 import type { Pool } from "pg";
 import type { Role } from "../types/grc.js";
 
@@ -37,13 +35,54 @@ export interface AuditLogRow {
   total_ms: number;
 }
 
+/**
+ * DDL idempotente inline (sin readFile de disco) para compatibilidad total
+ * con Vercel Serverless Functions donde db/*.sql no se incluye en el bundle.
+ */
+const AUDIT_SCHEMA_SQL = `
+CREATE TABLE IF NOT EXISTS grc_audit_logs (
+  audit_id BIGSERIAL PRIMARY KEY,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  session_id TEXT,
+  actor_role TEXT NOT NULL CHECK (actor_role IN ('empleado', 'auditor', 'ciso')),
+  query_redacted TEXT NOT NULL,
+  coverage_status TEXT NOT NULL CHECK (
+    coverage_status IN ('grounded', 'partial', 'insufficient_evidence', 'blocked_security')
+  ),
+  pii_types_detected TEXT[] NOT NULL DEFAULT '{}',
+  security_flags TEXT[] NOT NULL DEFAULT '{}',
+  quarantined_chunk_ids TEXT[] NOT NULL DEFAULT '{}',
+  verified_citation_ids TEXT[] NOT NULL DEFAULT '{}',
+  model TEXT NOT NULL,
+  total_ms INTEGER NOT NULL CHECK (total_ms >= 0)
+);
+
+ALTER TABLE grc_audit_logs
+  ADD COLUMN IF NOT EXISTS session_id TEXT;
+
+CREATE INDEX IF NOT EXISTS idx_grc_audit_logs_created_at
+  ON grc_audit_logs (created_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_grc_audit_logs_security_flags
+  ON grc_audit_logs USING GIN (security_flags);
+
+CREATE INDEX IF NOT EXISTS idx_grc_audit_logs_session_id
+  ON grc_audit_logs (session_id, created_at DESC);
+`;
+
+let auditSchemaPromise: Promise<void> | null = null;
+
 export async function applyAuditSchema(pool: Pool): Promise<void> {
-  const files = ["db/002-audit-logs.sql", "db/003-session-isolation.sql"];
-  for (const rel of files) {
-    const sqlPath = path.resolve(process.cwd(), rel);
-    const sql = await readFile(sqlPath, "utf-8");
-    await pool.query(sql);
+  if (!auditSchemaPromise) {
+    auditSchemaPromise = pool
+      .query(AUDIT_SCHEMA_SQL)
+      .then(() => undefined)
+      .catch((err) => {
+        auditSchemaPromise = null;
+        throw err;
+      });
   }
+  await auditSchemaPromise;
 }
 
 /**

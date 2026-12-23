@@ -23,7 +23,11 @@ export async function GET(request: Request) {
     await applyAuditSchema(pool);
     const logs = await fetchRecentAuditLogs(pool, 15, session.sid);
     return NextResponse.json({ logs, sessionId: session.sid });
-  } catch {
+  } catch (err) {
+    console.error(
+      "[/api/audit-logs] Error:",
+      err instanceof Error ? err.message : "Unknown error",
+    );
     return NextResponse.json(
       { error: "No se pudieron consultar los registros de auditoría." },
       { status: 500 },
