@@ -91,6 +91,7 @@ interface AskResultView {
     completionTokens: number | null;
     stepsExecuted: number;
     toolCallsExecuted: number;
+    cacheHit?: boolean;
   };
 }
 
@@ -564,7 +565,10 @@ export function ClausulaWorkbench() {
             prev && prev.answer.length >= finalPayload.answer.length
               ? prev.answer
               : finalPayload.answer,
-          candidateCitations: prev?.candidateCitations ?? [],
+          candidateCitations:
+            finalPayload.verifiedCitations.length > 0
+              ? (prev?.candidateCitations ?? [])
+              : [],
         }));
         if (
           finalPayload.status === "blocked_security" ||
@@ -781,7 +785,9 @@ export function ClausulaWorkbench() {
   const displayedCitations =
     result && result.verifiedCitations.length > 0
       ? result.verifiedCitations
-      : (result?.candidateCitations ?? []);
+      : result?.status === "streaming"
+        ? result.candidateCitations
+        : [];
 
   const securityAlertCount =
     (result?.security.piiDetected.length ?? 0) +
@@ -940,6 +946,11 @@ export function ClausulaWorkbench() {
                   </div>
 
                   <div className="font-mono-tab flex flex-wrap items-center gap-2 text-[11px] text-[#9A948A]">
+                    {result.telemetry.cacheHit && (
+                      <span className="rounded-[2px] border border-[#2C4735] bg-[#16261C] px-1.5 py-0.5 text-[10px] text-[#6CC08A]">
+                        CACHÉ
+                      </span>
+                    )}
                     {result.telemetry.retrievalMs > 0 && (
                       <span>recuperación {result.telemetry.retrievalMs} ms</span>
                     )}
@@ -1215,7 +1226,7 @@ export function ClausulaWorkbench() {
                 {displayedCitations.length === 0 ? (
                   <div className="rounded-[4px] border border-[#2A2925] bg-[#151513] p-5 text-center text-[#9A948A]">
                     {result
-                      ? "No se utilizaron citas para esta respuesta."
+                      ? "No se citaron cláusulas verificadas para esta respuesta."
                       : "Ejecuta una consulta para inspeccionar las cláusulas y páginas verificadas aquí."}
                   </div>
                 ) : (

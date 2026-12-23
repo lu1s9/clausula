@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { beforeEach, describe, it } from "node:test";
 import {
   checkAskRateLimit,
+  checkDailyGlobalBudget,
+  extractClientIdentifier,
   resetInMemoryRateLimits,
 } from "../src/security/rate-limit.js";
 
@@ -44,5 +46,49 @@ describe("Rate Limiting & Daily Circuit Breaker (OWASP LLM10 / FinOps)", () => {
 
     assert.equal(blocked.allowed, false);
     assert.equal(blocked.reason, "daily_global_budget");
+  });
+
+  it("mantiene el mismo identificador por IP aunque el atacante borre su cookie de sesión", () => {
+    const req1 = new Request("https://clausula.example/api/ask", {
+      headers: { "x-forwarded-for": "203.0.113.42, 10.0.0.1" },
+    });
+    const req2 = new Request("https://clausula.example/api/ask", {
+      headers: { "x-forwarded-for": "203.0.113.42" },
+    });
+    const reqCf = new Request("https://clausula.example/api/ask", {
+      headers: {
+        "cf-connecting-ip": "203.0.113.42",
+        "x-forwarded-for": "198.51.100.9",
+      },
+    });
+
+    const id1 = extractClientIdentifier(req1, "session-aaa");
+    const id2 = extractClientIdentifier(req2, "session-bbb");
+    const idCf = extractClientIdentifier(reqCf, "session-ccc");
+
+    assert.equal(id1, id2);
+    assert.equal(id1, idCf);
+  });
+
+  it("permite verificar cuota por cliente sin consumir el presupuesto diario en Cache HIT", async () => {
+    const r1 = await checkAskRateLimit("cache-user", {
+      maxRequests: 5,
+      windowSeconds: 60,
+      skipDailyBudget: true,
+      forceMemory: true,
+    });
+    assert.equal(r1.allowed, true);
+
+    const budget1 = await checkDailyGlobalBudget({
+      dailyBudget: 1,
+      forceMemory: true,
+    });
+    const budget2 = await checkDailyGlobalBudget({
+      dailyBudget: 1,
+      forceMemory: true,
+    });
+    assert.equal(budget1.allowed, true);
+    assert.equal(budget2.allowed, false);
+    assert.equal(budget2.reason, "daily_global_budget");
   });
 });

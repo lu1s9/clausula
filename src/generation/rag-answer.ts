@@ -1,5 +1,6 @@
 import type { Pool } from "pg";
 import { z } from "zod";
+import { env } from "../config/env.js";
 import { chatStream, chatStructured } from "../llm/provider.js";
 import {
   hybridSearchRrf,
@@ -312,8 +313,13 @@ export async function answerGrcQuestion(
     rerankMs = reranked.durationMs;
   }
 
-  // Short-circuit de abstención si no quedaron chunks seguros
-  if (contextChunks.length === 0) {
+  // Short-circuit de abstención si no quedaron chunks seguros o no superan el umbral de relevancia
+  const relevance = hasMinimumRelevance(contextChunks);
+  if (contextChunks.length === 0 || !relevance.relevant) {
+    const lowRelevance = contextChunks.length > 0 && !relevance.relevant;
+    if (lowRelevance) {
+      securityFlags.push("LOW_RELEVANCE_SHORT_CIRCUIT");
+    }
     const totalMs = Math.round(performance.now() - totalStart);
     const auditId = await safeRecordAudit(pool, opts.recordAudit, {
       sessionId: opts.sessionId ?? null,
@@ -324,7 +330,7 @@ export async function answerGrcQuestion(
       securityFlags,
       quarantinedChunkIds,
       verifiedCitationIds: [],
-      model: "none",
+      model: lowRelevance ? "relevance-gate" : "none",
       totalMs,
     });
 
@@ -334,17 +340,21 @@ export async function answerGrcQuestion(
       documentStatusFilter: opts.status,
       status: "insufficient_evidence",
       answer:
-        "No existe evidencia suficiente en los documentos autorizados para responder esta pregunta.",
+        "No existe evidencia suficiente en los documentos GRC autorizados para responder esta pregunta.",
       missingInfo:
         quarantinedChunkIds.length > 0
           ? "Los fragmentos recuperados fueron aislados en cuarentena por política de seguridad."
-          : "No se recuperaron cláusulas aplicables en el corpus autorizado.",
+          : lowRelevance
+            ? `La consulta no supera el umbral mínimo de relevancia semántica contra el corpus autorizado (similitud máxima ${relevance.maxVectorSimilarity.toFixed(2)}).`
+            : "No se recuperaron cláusulas aplicables en el corpus autorizado.",
       verifiedCitations: [],
       rejectedCitations: [],
       guardrailNote:
         quarantinedChunkIds.length > 0
           ? `Cuarentena activa: se aislaron ${quarantinedChunkIds.length} chunk(s) sospechosos.`
-          : "Short-circuit: 0 chunks recuperados; LLM no invocado.",
+          : lowRelevance
+            ? `Corte temprano por relevancia (similitud máx. ${relevance.maxVectorSimilarity.toFixed(2)} < ${env.MIN_VECTOR_SIMILARITY.toFixed(2)}): Chat LLM no invocado.`
+            : "Short-circuit: 0 chunks recuperados; LLM no invocado.",
       retrievedChunks: [],
       security: {
         queryRedacted: safeQuery,
@@ -354,7 +364,7 @@ export async function answerGrcQuestion(
         auditId,
       },
       telemetry: {
-        model: "none",
+        model: lowRelevance ? "relevance-gate" : "none",
         usedReranker: opts.useReranker,
         retrievalMs: searchResult.durationMs,
         rerankMs,
@@ -545,6 +555,50 @@ function looksLikeAbstention(answerText: string): boolean {
   );
 }
 
+export interface RelevanceGateDecision {
+  relevant: boolean;
+  maxVectorSimilarity: number;
+  maxLexicalScore: number;
+}
+
+/**
+ * Relevance Threshold Gate (FinOps + Grounding):
+ * Evita invocar al Chat LLM cuando pgvector solo devolvió vecinos lejanos
+ * de preguntas fuera de dominio (p. ej. "lenguajes mejor pagados").
+ */
+export function hasMinimumRelevance(
+  chunks: readonly RetrievedChunk[],
+  minVectorSimilarity = env.MIN_VECTOR_SIMILARITY,
+  minLexicalScore = 0.05,
+): RelevanceGateDecision {
+  if (chunks.length === 0) {
+    return { relevant: false, maxVectorSimilarity: 0, maxLexicalScore: 0 };
+  }
+
+  let maxVectorSimilarity = 0;
+  let maxLexicalScore = 0;
+
+  for (const chunk of chunks) {
+    if (
+      chunk.vectorSimilarity !== null &&
+      chunk.vectorSimilarity > maxVectorSimilarity
+    ) {
+      maxVectorSimilarity = chunk.vectorSimilarity;
+    }
+    if (chunk.lexicalScore !== null && chunk.lexicalScore > maxLexicalScore) {
+      maxLexicalScore = chunk.lexicalScore;
+    }
+  }
+
+  return {
+    relevant:
+      maxVectorSimilarity >= minVectorSimilarity ||
+      maxLexicalScore >= minLexicalScore,
+    maxVectorSimilarity,
+    maxLexicalScore,
+  };
+}
+
 /**
  * Variante en Streaming (SSE / TTFT) con las 4 capas completas de Defense in Depth,
  * diversidad por cláusula, verificación determinista de citas y Audit Log sin PII.
@@ -682,21 +736,27 @@ export async function streamGrcQuestion(
     rerankMs = reranked.durationMs;
   }
 
-  cb.onSources?.({
-    retrievedChunks: safeChunks,
-    retrievalMs: searchResult.durationMs,
-    rerankMs,
-    security: {
-      queryRedacted: safeQuery,
-      piiDetected: piiResult.findings,
-      securityFlags,
-      quarantinedChunkIds,
-    },
-  });
+  const relevance = hasMinimumRelevance(safeChunks);
+  if (safeChunks.length === 0 || !relevance.relevant) {
+    const lowRelevance = safeChunks.length > 0 && !relevance.relevant;
+    if (lowRelevance) {
+      securityFlags.push("LOW_RELEVANCE_SHORT_CIRCUIT");
+    }
 
-  if (safeChunks.length === 0) {
+    cb.onSources?.({
+      retrievedChunks: [],
+      retrievalMs: searchResult.durationMs,
+      rerankMs,
+      security: {
+        queryRedacted: safeQuery,
+        piiDetected: piiResult.findings,
+        securityFlags,
+        quarantinedChunkIds,
+      },
+    });
+
     const msg =
-      "No existe evidencia suficiente en los documentos autorizados para responder esta consulta.";
+      "No existe evidencia suficiente en los documentos GRC autorizados para responder esta consulta.";
     cb.onToken(msg);
     const totalMs = Math.round(performance.now() - totalStart);
     const auditId = await safeRecordAudit(pool, opts.recordAudit, {
@@ -708,7 +768,7 @@ export async function streamGrcQuestion(
       securityFlags,
       quarantinedChunkIds,
       verifiedCitationIds: [],
-      model: "none",
+      model: lowRelevance ? "relevance-gate" : "none",
       totalMs,
     });
 
@@ -718,14 +778,17 @@ export async function streamGrcQuestion(
       documentStatusFilter: opts.status,
       status: "insufficient_evidence",
       answer: msg,
-      missingInfo:
-        "No se recuperaron cláusulas aplicables en el corpus autorizado.",
+      missingInfo: lowRelevance
+        ? `La consulta no supera el umbral mínimo de relevancia semántica contra el corpus autorizado (similitud máxima ${relevance.maxVectorSimilarity.toFixed(2)}).`
+        : "No se recuperaron cláusulas aplicables en el corpus autorizado.",
       verifiedCitations: [],
       rejectedCitations: [],
       guardrailNote:
         quarantinedChunkIds.length > 0
           ? `Cuarentena activa: se aislaron ${quarantinedChunkIds.length} chunk(s) sospechosos.`
-          : null,
+          : lowRelevance
+            ? `Corte temprano por relevancia (similitud máx. ${relevance.maxVectorSimilarity.toFixed(2)} < ${env.MIN_VECTOR_SIMILARITY.toFixed(2)}): Chat LLM no invocado.`
+            : null,
       retrievedChunks: [],
       security: {
         queryRedacted: safeQuery,
@@ -736,7 +799,7 @@ export async function streamGrcQuestion(
       },
       ttftMs: 0,
       telemetry: {
-        model: "none",
+        model: lowRelevance ? "relevance-gate" : "none",
         usedReranker: opts.useReranker,
         retrievalMs: searchResult.durationMs,
         rerankMs,
@@ -747,6 +810,18 @@ export async function streamGrcQuestion(
       },
     };
   }
+
+  cb.onSources?.({
+    retrievedChunks: safeChunks,
+    retrievalMs: searchResult.durationMs,
+    rerankMs,
+    security: {
+      queryRedacted: safeQuery,
+      piiDetected: piiResult.findings,
+      securityFlags,
+      quarantinedChunkIds,
+    },
+  });
 
   const contextXml = buildContextXml(safeChunks);
   const userPrompt = `<QUERY>\n${escapeDelimiters(safeQuery)}\n</QUERY>\n\n<CONTEXT>\n${contextXml}\n</CONTEXT>`;

@@ -31,14 +31,22 @@ function hashClientKey(rawKey: string): string {
 
 export function extractClientIdentifier(
   request: Request,
-  sessionId: string,
+  sessionId?: string,
 ): string {
-  const forwarded = request.headers.get("x-forwarded-for");
-  const ip =
-    forwarded?.split(",")[0]?.trim() ||
-    request.headers.get("x-real-ip")?.trim() ||
-    "local";
-  return hashClientKey(`${ip}:${sessionId}`);
+  // Priorizamos IP real del edge (Cloudflare / Vercel) para que borrar cookies
+  // no reinicie el bucket de Rate Limit (OWASP LLM10 — Anti-Cookie-Reset).
+  const cfIp = request.headers.get("cf-connecting-ip")?.trim();
+  const forwarded = request.headers
+    .get("x-forwarded-for")
+    ?.split(",")[0]
+    ?.trim();
+  const realIp = request.headers.get("x-real-ip")?.trim();
+  const ip = cfIp || forwarded || realIp;
+
+  if (ip) {
+    return hashClientKey(`ip:${ip}`);
+  }
+  return hashClientKey(`local:${sessionId ?? "anonymous"}`);
 }
 
 function secondsUntilNextUtcDay(nowMs: number): number {
@@ -130,6 +138,7 @@ export async function checkAskRateLimit(
     windowSeconds?: number;
     dailyBudget?: number;
     forceMemory?: boolean;
+    skipDailyBudget?: boolean;
   },
 ): Promise<RateLimitDecision> {
   const nowMs = Date.now();
@@ -178,16 +187,18 @@ export async function checkAskRateLimit(
     };
   }
 
-  const dailyStatus = await runCounter(dailyRedisKey, dailyTtl);
-  if (dailyStatus.count > dailyBudget) {
-    return {
-      allowed: false,
-      reason: "daily_global_budget",
-      limit: dailyBudget,
-      remaining: 0,
-      retryAfterSeconds: dailyStatus.retryAfterSeconds,
-      backend: dailyStatus.backend,
-    };
+  if (!overrides?.skipDailyBudget) {
+    const dailyStatus = await runCounter(dailyRedisKey, dailyTtl);
+    if (dailyStatus.count > dailyBudget) {
+      return {
+        allowed: false,
+        reason: "daily_global_budget",
+        limit: dailyBudget,
+        remaining: 0,
+        retryAfterSeconds: dailyStatus.retryAfterSeconds,
+        backend: dailyStatus.backend,
+      };
+    }
   }
 
   return {
@@ -196,5 +207,59 @@ export async function checkAskRateLimit(
     remaining: Math.max(0, maxRequests - clientStatus.count),
     retryAfterSeconds: clientStatus.retryAfterSeconds,
     backend: clientStatus.backend,
+  };
+}
+
+/**
+ * Consume 1 unidad del Circuit Breaker diario global (solo en Cache MISS que invocará al LLM).
+ */
+export async function checkDailyGlobalBudget(overrides?: {
+  dailyBudget?: number;
+  forceMemory?: boolean;
+}): Promise<RateLimitDecision> {
+  const nowMs = Date.now();
+  const dailyBudget =
+    overrides?.dailyBudget ?? env.DAILY_GLOBAL_BUDGET_REQUESTS;
+  const useUpstash =
+    !overrides?.forceMemory &&
+    Boolean(env.UPSTASH_REDIS_REST_URL && env.UPSTASH_REDIS_REST_TOKEN);
+
+  const dailyRedisKey = `clausula:rl:daily:${utcDateKey(nowMs)}`;
+  const dailyTtl = secondsUntilNextUtcDay(nowMs);
+
+  let status: {
+    count: number;
+    retryAfterSeconds: number;
+    backend: "upstash-redis" | "memory";
+  };
+
+  if (useUpstash) {
+    try {
+      const res = await consumeUpstashCounter(dailyRedisKey, dailyTtl);
+      status = { ...res, backend: "upstash-redis" };
+    } catch {
+      status = { ...consumeInMemory(dailyRedisKey, dailyTtl, nowMs), backend: "memory" };
+    }
+  } else {
+    status = { ...consumeInMemory(dailyRedisKey, dailyTtl, nowMs), backend: "memory" };
+  }
+
+  if (status.count > dailyBudget) {
+    return {
+      allowed: false,
+      reason: "daily_global_budget",
+      limit: dailyBudget,
+      remaining: 0,
+      retryAfterSeconds: status.retryAfterSeconds,
+      backend: status.backend,
+    };
+  }
+
+  return {
+    allowed: true,
+    limit: dailyBudget,
+    remaining: Math.max(0, dailyBudget - status.count),
+    retryAfterSeconds: status.retryAfterSeconds,
+    backend: status.backend,
   };
 }

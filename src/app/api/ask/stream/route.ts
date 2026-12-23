@@ -3,9 +3,19 @@ import { z } from "zod";
 import { runGrcAgent } from "../../../../agent/grc-agent.js";
 import { getDbPool } from "../../../../db/singleton.js";
 import { streamGrcQuestion } from "../../../../generation/rag-answer.js";
-import { applyAuditSchema } from "../../../../security/audit-log.js";
+import {
+  applyAuditSchema,
+  recordAuditLog,
+} from "../../../../security/audit-log.js";
+import { redactPii } from "../../../../security/pii.js";
+import { detectPromptInjection } from "../../../../security/prompt-guard.js";
+import {
+  getCachedAskResponse,
+  setCachedAskResponse,
+} from "../../../../security/query-cache.js";
 import {
   checkAskRateLimit,
+  checkDailyGlobalBudget,
   extractClientIdentifier,
 } from "../../../../security/rate-limit.js";
 import { readSessionFromRequest } from "../../../../security/session.js";
@@ -33,6 +43,7 @@ function encodeSse(event: string, data: unknown): Uint8Array {
 }
 
 export async function POST(request: Request) {
+  const startedAt = performance.now();
   const session = readSessionFromRequest(request);
   if (!session) {
     return NextResponse.json(
@@ -44,16 +55,15 @@ export async function POST(request: Request) {
     );
   }
 
+  // 1) Rate limit por IP hasheada (anti-cookie-reset, OWASP LLM10)
   const clientKey = extractClientIdentifier(request, session.sid);
-  const rl = await checkAskRateLimit(clientKey);
+  const rl = await checkAskRateLimit(clientKey, { skipDailyBudget: true });
   if (!rl.allowed) {
-    const message =
-      rl.reason === "daily_global_budget"
-        ? "Se alcanzó la cuota diaria global de esta demostración pública. Intenta mañana o clona el repositorio para ejecutarlo localmente con Ollama."
-        : `Has alcanzado el límite de ${rl.limit} consultas por ventana. Espera ${rl.retryAfterSeconds} s antes de reintentar.`;
-
     return NextResponse.json(
-      { error: message, reason: rl.reason },
+      {
+        error: `Has alcanzado el límite de ${rl.limit} consultas por ventana. Espera ${rl.retryAfterSeconds} s antes de reintentar.`,
+        reason: rl.reason,
+      },
       {
         status: 429,
         headers: {
@@ -85,11 +95,123 @@ export async function POST(request: Request) {
 
   const { query, mode, useReranker, topK } = parsed.data;
 
+  // 2) Pre-chequeo local ($0): PII Masking + Direct Prompt Injection
+  const piiPreCheck = redactPii(query);
+  const injectionPreCheck = detectPromptInjection(piiPreCheck.redactedText);
+  const canUseCache = !piiPreCheck.hadPii && !injectionPreCheck.suspicious;
+
+  const cacheParams = {
+    role: session.role,
+    mode,
+    useReranker,
+    topK,
+    queryRedacted: piiPreCheck.redactedText,
+  };
+
+  // 3) Caché exacta aislada por rol (Upstash Redis / memoria): HIT = $0 LLM y no consume cuota global diaria
+  const cached = canUseCache ? await getCachedAskResponse(cacheParams) : null;
+
+  if (!cached && !injectionPreCheck.suspicious) {
+    const budget = await checkDailyGlobalBudget();
+    if (!budget.allowed) {
+      return NextResponse.json(
+        {
+          error:
+            "Se alcanzó la cuota diaria global de esta demostración pública. Intenta mañana o clona el repositorio para ejecutarlo localmente con Ollama.",
+          reason: budget.reason,
+        },
+        {
+          status: 429,
+          headers: {
+            "Retry-After": String(budget.retryAfterSeconds),
+            "X-RateLimit-Limit": String(budget.limit),
+            "X-RateLimit-Remaining": "0",
+          },
+        },
+      );
+    }
+  }
+
   const stream = new ReadableStream<Uint8Array>({
     async start(controller) {
       try {
         const pool = getDbPool();
         await applyAuditSchema(pool);
+
+        if (cached) {
+          for (const trace of cached.toolTrace) {
+            controller.enqueue(encodeSse("tool", trace));
+          }
+
+          const pieces = cached.answer.match(/\S+\s*/g) ?? [cached.answer];
+          for (let i = 0; i < pieces.length; i += 4) {
+            const delta = pieces.slice(i, i + 4).join("");
+            controller.enqueue(encodeSse("token", { delta }));
+          }
+
+          const totalMs = Math.round(performance.now() - startedAt);
+          const securityFlags = cached.securityFlags.includes("EXACT_CACHE_HIT")
+            ? cached.securityFlags
+            : [...cached.securityFlags, "EXACT_CACHE_HIT"];
+
+          let auditId: number | null = null;
+          try {
+            auditId = await recordAuditLog(pool, {
+              sessionId: session.sid,
+              actorRole: session.role,
+              queryRedacted: cached.query,
+              coverageStatus: cached.status,
+              piiTypesDetected: [],
+              securityFlags,
+              quarantinedChunkIds: [],
+              verifiedCitationIds: cached.verifiedCitations.map(
+                (c) => c.chunkId,
+              ),
+              model: `${cached.model} (cache)`,
+              totalMs,
+            });
+          } catch {
+            auditId = null;
+          }
+
+          controller.enqueue(
+            encodeSse("done", {
+              mode: cached.mode,
+              query: cached.query,
+              role: cached.role,
+              status: cached.status,
+              answer: cached.answer,
+              missingInfo: cached.missingInfo,
+              guardrailNote: cached.guardrailNote,
+              verifiedCitations: cached.verifiedCitations,
+              rejectedCitations: cached.rejectedCitations,
+              toolTrace: cached.toolTrace,
+              security: {
+                queryRedacted: cached.query,
+                piiDetected: [],
+                securityFlags,
+                quarantinedChunkIds: [],
+                auditId,
+              },
+              ttftMs: totalMs,
+              telemetry: {
+                model: `${cached.model} (cache)`,
+                usedReranker: cached.usedReranker,
+                retrievalMs: 0,
+                rerankMs: 0,
+                generationMs: 0,
+                totalMs,
+                promptTokens: 0,
+                completionTokens: 0,
+                stepsExecuted: cached.stepsExecuted,
+                toolCallsExecuted: cached.toolCallsExecuted,
+                cacheHit: true,
+              },
+            }),
+          );
+          controller.close();
+          return;
+        }
 
         if (mode === "agentic") {
           const agentRes = await runGrcAgent(
@@ -113,6 +235,31 @@ export async function POST(request: Request) {
           for (let i = 0; i < pieces.length; i += 3) {
             const delta = pieces.slice(i, i + 3).join("");
             controller.enqueue(encodeSse("token", { delta }));
+          }
+
+          if (
+            canUseCache &&
+            agentRes.status !== "blocked_security" &&
+            agentRes.security.quarantinedChunkIds.length === 0
+          ) {
+            await setCachedAskResponse(cacheParams, {
+              mode: "agentic",
+              query: agentRes.query,
+              role: agentRes.role,
+              status: agentRes.status,
+              answer: agentRes.answer,
+              missingInfo: null,
+              guardrailNote: null,
+              verifiedCitations: agentRes.verifiedCitations,
+              rejectedCitations: [],
+              toolTrace: agentRes.toolTrace,
+              securityFlags: agentRes.security.securityFlags,
+              model: agentRes.telemetry.model,
+              usedReranker: false,
+              stepsExecuted: agentRes.telemetry.stepsExecuted,
+              toolCallsExecuted: agentRes.telemetry.toolCallsExecuted,
+              cachedAtIso: new Date().toISOString(),
+            });
           }
 
           controller.enqueue(
@@ -140,6 +287,7 @@ export async function POST(request: Request) {
                 completionTokens: agentRes.telemetry.completionTokens,
                 stepsExecuted: agentRes.telemetry.stepsExecuted,
                 toolCallsExecuted: agentRes.telemetry.toolCallsExecuted,
+                cacheHit: false,
               },
             }),
           );
@@ -186,6 +334,31 @@ export async function POST(request: Request) {
           },
         );
 
+        if (
+          canUseCache &&
+          classicRes.status !== "blocked_security" &&
+          classicRes.security.quarantinedChunkIds.length === 0
+        ) {
+          await setCachedAskResponse(cacheParams, {
+            mode: "classic",
+            query: classicRes.query,
+            role: classicRes.role,
+            status: classicRes.status,
+            answer: classicRes.answer,
+            missingInfo: classicRes.missingInfo,
+            guardrailNote: classicRes.guardrailNote,
+            verifiedCitations: classicRes.verifiedCitations,
+            rejectedCitations: classicRes.rejectedCitations,
+            toolTrace: [],
+            securityFlags: classicRes.security.securityFlags,
+            model: classicRes.telemetry.model,
+            usedReranker: classicRes.telemetry.usedReranker,
+            stepsExecuted: 1,
+            toolCallsExecuted: 0,
+            cachedAtIso: new Date().toISOString(),
+          });
+        }
+
         controller.enqueue(
           encodeSse("done", {
             mode: "classic",
@@ -204,6 +377,7 @@ export async function POST(request: Request) {
               ...classicRes.telemetry,
               stepsExecuted: 1,
               toolCallsExecuted: 0,
+              cacheHit: false,
             },
           }),
         );

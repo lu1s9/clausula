@@ -92,6 +92,14 @@ const EnvSchema = z
       .int()
       .positive()
       .default(250),
+
+    // Caché exacta por rol (Upstash Redis / memoria) y umbral de relevancia RAG
+    QUERY_CACHE_TTL_SECONDS: z.coerce
+      .number()
+      .int()
+      .nonnegative()
+      .default(86400),
+    MIN_VECTOR_SIMILARITY: z.coerce.number().min(0).max(1).default(0.34),
   })
   .superRefine((data, ctx) => {
     const embedProv = data.EMBED_PROVIDER ?? data.LLM_PROVIDER;
