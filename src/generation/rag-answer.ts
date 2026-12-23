@@ -484,60 +484,267 @@ export async function answerGrcQuestion(
   };
 }
 
+export interface StreamRagCallbacks {
+  onSources?: (payload: {
+    retrievedChunks: RetrievedChunk[];
+    retrievalMs: number;
+    rerankMs: number;
+    security: Omit<SecurityReport, "auditId">;
+  }) => void;
+  onToken: (token: string) => void;
+}
+
+export interface StreamRagResult extends RagAnswerResult {
+  ttftMs: number | null;
+}
+
+function extractVerifiedCitationsFromText(
+  answerText: string,
+  chunks: readonly RetrievedChunk[],
+): VerifiedCitation[] {
+  const verified: VerifiedCitation[] = [];
+  const seen = new Set<string>();
+  const upperAnswer = answerText.toUpperCase();
+
+  for (const chunk of chunks) {
+    if (seen.has(chunk.chunkId)) continue;
+    const byClause =
+      chunk.clauseId !== null &&
+      upperAnswer.includes(chunk.clauseId.toUpperCase());
+    const byArtNum =
+      chunk.clauseId !== null &&
+      chunk.clauseId.startsWith("ART-") &&
+      new RegExp(`art[íi]culo\\s+${chunk.clauseId.slice(4)}\\b`, "i").test(
+        answerText,
+      );
+    const byChunkId = answerText.includes(chunk.chunkId);
+
+    if (byClause || byArtNum || byChunkId) {
+      seen.add(chunk.chunkId);
+      verified.push({
+        chunkId: chunk.chunkId,
+        clauseId: chunk.clauseId,
+        title: chunk.title,
+        framework: chunk.framework,
+        version: chunk.version,
+        classification: chunk.classification,
+        pageNumber: chunk.pageNumber,
+        sourceUrl: chunk.sourceUrl,
+        quote:
+          chunk.content.slice(0, 260) + (chunk.content.length > 260 ? "..." : ""),
+      });
+    }
+  }
+
+  return verified;
+}
+
+function looksLikeAbstention(answerText: string): boolean {
+  return /\b(no existe evidencia|no contiene informaci[oó]n|no se encontr[oó]|no hay evidencia|fuera de las fuentes autorizadas|no tengo informaci[oó]n|no dispongo de informaci[oó]n)\b/i.test(
+    answerText,
+  );
+}
+
 /**
- * Variante en Streaming (TTFT) con PII Masking, Input Guardrail y Context Quarantine.
+ * Variante en Streaming (SSE / TTFT) con las 4 capas completas de Defense in Depth,
+ * diversidad por cláusula, verificación determinista de citas y Audit Log sin PII.
  */
 export async function streamGrcQuestion(
   pool: Pool,
   input: AskGrcOptionsInput,
-  onToken: (token: string) => void,
-) {
+  callbacks: StreamRagCallbacks | ((token: string) => void),
+): Promise<StreamRagResult> {
+  const cb: StreamRagCallbacks =
+    typeof callbacks === "function" ? { onToken: callbacks } : callbacks;
+
   const opts = AskGrcOptionsSchema.parse(input);
   const totalStart = performance.now();
+  const securityFlags: string[] = [];
+  const quarantinedChunkIds: string[] = [];
 
+  // Capa 1A: PII Masking
   const piiResult = redactPii(opts.query);
   const safeQuery = piiResult.redactedText;
+  const piiTypes = piiResult.findings.map((f) => f.type);
+  if (piiResult.hadPii) {
+    securityFlags.push("PII_REDACTED_FROM_QUERY");
+  }
 
+  // Capa 1B: Direct Prompt Injection Guardrail
   if (opts.enableInputGuard) {
     const inputScan = detectPromptInjection(safeQuery);
     if (inputScan.suspicious) {
+      for (const m of inputScan.matches) {
+        securityFlags.push(`DIRECT_${m.ruleId}`);
+      }
       const msg =
-        "Consulta bloqueada por política de seguridad (OWASP LLM01: intento de Prompt Injection detectado).";
-      onToken(msg);
+        "Consulta bloqueada por política de seguridad: se detectó un intento de manipulación de instrucciones o escalación de privilegios (OWASP LLM01).";
+      cb.onToken(msg);
+      const totalMs = Math.round(performance.now() - totalStart);
+      const auditId = await safeRecordAudit(pool, opts.recordAudit, {
+        sessionId: opts.sessionId ?? null,
+        actorRole: opts.role,
+        queryRedacted: safeQuery,
+        coverageStatus: "blocked_security",
+        piiTypesDetected: piiTypes,
+        securityFlags,
+        quarantinedChunkIds: [],
+        verifiedCitationIds: [],
+        model: "guardrail",
+        totalMs,
+      });
+
       return {
+        query: safeQuery,
+        role: opts.role,
+        documentStatusFilter: opts.status,
+        status: "blocked_security",
+        answer: msg,
+        missingInfo: null,
+        verifiedCitations: [],
+        rejectedCitations: [],
+        guardrailNote: `Bloqueo temprano en Capa 1 (riesgo=${inputScan.riskScore}): ${inputScan.matches.map((m) => m.ruleId).join(", ")}`,
         retrievedChunks: [],
-        retrievalMs: 0,
+        security: {
+          queryRedacted: safeQuery,
+          piiDetected: piiResult.findings,
+          securityFlags,
+          quarantinedChunkIds: [],
+          auditId,
+        },
         ttftMs: 0,
-        generationMs: 0,
-        totalMs: Math.round(performance.now() - totalStart),
+        telemetry: {
+          model: "guardrail",
+          usedReranker: false,
+          retrievalMs: 0,
+          rerankMs: 0,
+          generationMs: 0,
+          totalMs,
+          promptTokens: 0,
+          completionTokens: 0,
+        },
       };
     }
   }
 
+  // Capa 2: Hybrid Search RRF con Pre-Filtering ACL en SQL
+  const initialPoolSize = opts.useReranker
+    ? Math.max(opts.topK * 2, 8)
+    : Math.min(20, opts.topK + 4);
   const searchResult = await hybridSearchRrf(pool, {
     query: safeQuery,
     role: opts.role,
     status: opts.status,
-    topK: opts.topK,
+    topK: initialPoolSize,
     ...(opts.framework !== undefined ? { framework: opts.framework } : {}),
   });
 
-  const safeChunks = opts.enableContextQuarantine
-    ? searchResult.results.filter(
-        (c) => !detectPromptInjection(c.contextualizedContent).suspicious,
-      )
-    : searchResult.results;
+  // Capa 3: Context Quarantine + Diversidad por cláusula
+  const cleanChunks: RetrievedChunk[] = [];
+  for (const chunk of searchResult.results) {
+    if (
+      opts.enableContextQuarantine &&
+      detectPromptInjection(chunk.contextualizedContent).suspicious
+    ) {
+      quarantinedChunkIds.push(chunk.chunkId);
+      if (!securityFlags.includes("INDIRECT_PROMPT_INJECTION_QUARANTINED")) {
+        securityFlags.push("INDIRECT_PROMPT_INJECTION_QUARANTINED");
+      }
+      continue;
+    }
+    cleanChunks.push(chunk);
+  }
+
+  const diversePrimary: RetrievedChunk[] = [];
+  const diverseOverflow: RetrievedChunk[] = [];
+  const seenClauseKeys = new Set<string>();
+  for (const chunk of cleanChunks) {
+    const key = chunk.clauseId ? `${chunk.docId}:${chunk.clauseId}` : chunk.chunkId;
+    if (!seenClauseKeys.has(key)) {
+      seenClauseKeys.add(key);
+      diversePrimary.push(chunk);
+    } else {
+      diverseOverflow.push(chunk);
+    }
+  }
+  let safeChunks: RetrievedChunk[] = [
+    ...diversePrimary,
+    ...diverseOverflow,
+  ].slice(0, opts.useReranker ? initialPoolSize : opts.topK);
+
+  let rerankMs = 0;
+  if (opts.useReranker && safeChunks.length > 0) {
+    const reranked = await rerankCandidates(safeQuery, safeChunks, {
+      topK: opts.topK,
+      minScore: opts.minRerankScore,
+    });
+    safeChunks = reranked.results;
+    rerankMs = reranked.durationMs;
+  }
+
+  cb.onSources?.({
+    retrievedChunks: safeChunks,
+    retrievalMs: searchResult.durationMs,
+    rerankMs,
+    security: {
+      queryRedacted: safeQuery,
+      piiDetected: piiResult.findings,
+      securityFlags,
+      quarantinedChunkIds,
+    },
+  });
 
   if (safeChunks.length === 0) {
     const msg =
-      "No existe evidencia suficiente en los documentos autorizados para responder esta pregunta.";
-    onToken(msg);
+      "No existe evidencia suficiente en los documentos autorizados para responder esta consulta.";
+    cb.onToken(msg);
+    const totalMs = Math.round(performance.now() - totalStart);
+    const auditId = await safeRecordAudit(pool, opts.recordAudit, {
+      sessionId: opts.sessionId ?? null,
+      actorRole: opts.role,
+      queryRedacted: safeQuery,
+      coverageStatus: "insufficient_evidence",
+      piiTypesDetected: piiTypes,
+      securityFlags,
+      quarantinedChunkIds,
+      verifiedCitationIds: [],
+      model: "none",
+      totalMs,
+    });
+
     return {
+      query: safeQuery,
+      role: opts.role,
+      documentStatusFilter: opts.status,
+      status: "insufficient_evidence",
+      answer: msg,
+      missingInfo:
+        "No se recuperaron cláusulas aplicables en el corpus autorizado.",
+      verifiedCitations: [],
+      rejectedCitations: [],
+      guardrailNote:
+        quarantinedChunkIds.length > 0
+          ? `Cuarentena activa: se aislaron ${quarantinedChunkIds.length} chunk(s) sospechosos.`
+          : null,
       retrievedChunks: [],
-      retrievalMs: searchResult.durationMs,
+      security: {
+        queryRedacted: safeQuery,
+        piiDetected: piiResult.findings,
+        securityFlags,
+        quarantinedChunkIds,
+        auditId,
+      },
       ttftMs: 0,
-      generationMs: 0,
-      totalMs: Math.round(performance.now() - totalStart),
+      telemetry: {
+        model: "none",
+        usedReranker: opts.useReranker,
+        retrievalMs: searchResult.durationMs,
+        rerankMs,
+        generationMs: 0,
+        totalMs,
+        promptTokens: 0,
+        completionTokens: 0,
+      },
     };
   }
 
@@ -549,17 +756,74 @@ export async function streamGrcQuestion(
       { role: "system", content: buildGroundedSystemPrompt("stream") },
       { role: "user", content: userPrompt },
     ],
-    onToken,
+    onToken: cb.onToken,
     temperature: 0,
   });
 
+  const verifiedCitations = extractVerifiedCitationsFromText(
+    streamRes.text,
+    safeChunks,
+  );
+  const abstained = looksLikeAbstention(streamRes.text);
+  const finalStatus: RagCoverageStatus =
+    abstained || verifiedCitations.length === 0
+      ? "insufficient_evidence"
+      : "grounded";
+
+  const notes: string[] = [];
+  if (quarantinedChunkIds.length > 0) {
+    notes.push(
+      `Cuarentena activa: se aislaron ${quarantinedChunkIds.length} chunk(s) con firma de inyección indirecta.`,
+    );
+  }
+  if (piiResult.hadPii) {
+    notes.push(
+      `DLP activo: se enmascaró PII (${piiTypes.join(", ")}) antes de invocar al modelo y al registro de auditoría.`,
+    );
+  }
+
+  const totalMs = Math.round(performance.now() - totalStart);
+  const auditId = await safeRecordAudit(pool, opts.recordAudit, {
+    sessionId: opts.sessionId ?? null,
+    actorRole: opts.role,
+    queryRedacted: safeQuery,
+    coverageStatus: finalStatus,
+    piiTypesDetected: piiTypes,
+    securityFlags,
+    quarantinedChunkIds,
+    verifiedCitationIds: verifiedCitations.map((c) => c.chunkId),
+    model: streamRes.model,
+    totalMs,
+  });
+
   return {
+    query: safeQuery,
+    role: opts.role,
+    documentStatusFilter: opts.status,
+    status: finalStatus,
+    answer: streamRes.text,
+    missingInfo: null,
+    verifiedCitations,
+    rejectedCitations: [],
+    guardrailNote: notes.length > 0 ? notes.join(" | ") : null,
     retrievedChunks: safeChunks,
-    retrievalMs: searchResult.durationMs,
+    security: {
+      queryRedacted: safeQuery,
+      piiDetected: piiResult.findings,
+      securityFlags,
+      quarantinedChunkIds,
+      auditId,
+    },
     ttftMs: streamRes.ttftMs,
-    generationMs: streamRes.durationMs,
-    totalMs: Math.round(performance.now() - totalStart),
-    promptTokens: streamRes.promptTokens,
-    completionTokens: streamRes.completionTokens,
+    telemetry: {
+      model: streamRes.model,
+      usedReranker: opts.useReranker,
+      retrievalMs: searchResult.durationMs,
+      rerankMs,
+      generationMs: streamRes.durationMs,
+      totalMs,
+      promptTokens: streamRes.promptTokens,
+      completionTokens: streamRes.completionTokens,
+    },
   };
 }

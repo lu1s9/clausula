@@ -5,7 +5,31 @@
 }
 
 body {
-  background-color: #090d16;
-  color: #e2e8f0;
-  font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  background-color: #0e0e0d;
+  color: #eae6df;
+  font-family: var(--font-sans), -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;
+}
+
+.font-editorial {
+  font-family: var(--font-editorial), "Iowan Old Style", Georgia, serif;
+}
+
+.font-mono-tab {
+  font-family: var(--font-mono), "SF Mono", ui-monospace, Menlo, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+@keyframes brassBlink {
+  0%, 49% { opacity: 1; }
+  50%, 100% { opacity: 0; }
+}
+
+.stream-cursor {
+  display: inline-block;
+  width: 0.45rem;
+  height: 1em;
+  margin-left: 0.15rem;
+  vertical-align: -0.15em;
+  background-color: #c89b3c;
+  animation: brassBlink 1s steps(1) infinite;
 }

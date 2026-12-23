@@ -90,9 +90,14 @@ async function safeRecordAudit(
  * - Server-Side Identity Binding en cada herramienta (OWASP LLM06 / Anti-BOLA)
  * - Context Quarantine por herramienta + Audit Log sin PII
  */
+export interface AgentStreamCallbacks {
+  onToolTrace?: (entry: AgentToolTraceEntry) => void;
+}
+
 export async function runGrcAgent(
   pool: Pool,
   input: RunAgentOptionsInput,
+  callbacks?: AgentStreamCallbacks,
 ): Promise<AgentAnswerResult> {
   const opts = RunAgentOptionsSchema.parse(input);
   const startedAt = performance.now();
@@ -221,7 +226,7 @@ export async function runGrcAgent(
         securityFlags.push("INDIRECT_PROMPT_INJECTION_QUARANTINED");
       }
 
-      toolTrace.push({
+      const traceEntry: AgentToolTraceEntry = {
         step,
         toolName: outcome.toolName,
         args: outcome.validatedArgs,
@@ -232,7 +237,9 @@ export async function runGrcAgent(
           .filter((id): id is string => id !== null),
         quarantinedCount: outcome.quarantinedIds.length,
         durationMs: outcome.durationMs,
-      });
+      };
+      toolTrace.push(traceEntry);
+      callbacks?.onToolTrace?.(traceEntry);
 
       messages.push({
         role: "tool",

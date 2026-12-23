@@ -99,7 +99,7 @@ async function main() {
           `\n\nFuentes entregadas al contexto (${stats.retrievedChunks.length}): ${stats.retrievedChunks.map((c) => c.chunkId).join(", ")}`,
         );
         console.log(
-          `Telemetría: retrieval=${stats.retrievalMs}ms | TTFT=${stats.ttftMs ?? "?"}ms | gen=${stats.generationMs}ms | total=${stats.totalMs}ms`,
+          `Telemetría: retrieval=${stats.telemetry.retrievalMs}ms | TTFT=${stats.ttftMs ?? "?"}ms | gen=${stats.telemetry.generationMs}ms | total=${stats.telemetry.totalMs}ms`,
         );
         return;
       }
